@@ -1,0 +1,91 @@
+{
+  "rows": 200002,
+  "warmups": 3,
+  "repetitions": 30,
+  "results": {
+    "suggest-missing": {
+      "before": {
+        "median_ms": 0.674,
+        "min_ms": 0.659,
+        "max_ms": 1.111
+      },
+      "after": {
+        "median_ms": 0.698,
+        "min_ms": 0.69,
+        "max_ms": 1.12
+      }
+    },
+    "suggest-rare": {
+      "before": {
+        "median_ms": 0.658,
+        "min_ms": 0.635,
+        "max_ms": 0.948
+      },
+      "after": {
+        "median_ms": 0.688,
+        "min_ms": 0.652,
+        "max_ms": 0.933
+      }
+    },
+    "suggest-common-recent": {
+      "before": {
+        "median_ms": 8.533,
+        "min_ms": 8.345,
+        "max_ms": 9.757
+      },
+      "after": {
+        "median_ms": 0.726,
+        "min_ms": 0.681,
+        "max_ms": 1.118
+      }
+    },
+    "suggest-common-older": {
+      "before": {
+        "median_ms": 8.541,
+        "min_ms": 8.342,
+        "max_ms": 9.125
+      },
+      "after": {
+        "median_ms": 8.567,
+        "min_ms": 8.392,
+        "max_ms": 9.097
+      }
+    },
+    "history-5000": {
+      "before": {
+        "median_ms": 1.176,
+        "min_ms": 1.158,
+        "max_ms": 1.342
+      },
+      "after": {
+        "median_ms": 1.175,
+        "min_ms": 1.166,
+        "max_ms": 1.444
+      }
+    },
+    "log": {
+      "before": {
+        "median_ms": 0.675,
+        "min_ms": 0.665,
+        "max_ms": 0.956
+      },
+      "after": {
+        "median_ms": 0.677,
+        "min_ms": 0.663,
+        "max_ms": 0.918
+      }
+    },
+    "log-context": {
+      "before": {
+        "median_ms": 0.677,
+        "min_ms": 0.666,
+        "max_ms": 1.108
+      },
+      "after": {
+        "median_ms": 0.677,
+        "min_ms": 0.665,
+        "max_ms": 0.877
+      }
+    }
+  }
+}

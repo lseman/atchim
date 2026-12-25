@@ -42,5 +42,7 @@ clean:
 
 .PHONY: all install uninstall clean test
 test: all
+	$(CMAKE) --build $(BUILD_DIR) --target atchim-search-tests
+	./build/atchim-search-tests
 	python3 tests/integration.py
 	python3 tests/picker.py

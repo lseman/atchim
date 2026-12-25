@@ -18,7 +18,7 @@ CPMAddPackage(
     EXCLUDE_FROM_ALL YES
     OPTIONS "FTXUI_BUILD_EXAMPLES OFF" "FTXUI_BUILD_DOCS OFF"
             "FTXUI_BUILD_TESTS OFF" "FTXUI_ENABLE_INSTALL OFF")
-add_executable(atchim src/atchim.cpp src/picker.cpp)
+add_executable(atchim src/atchim.cpp src/picker.cpp src/search.cpp)
 target_link_libraries(atchim PRIVATE SQLite3::SQLite3 Threads::Threads ftxui::component ftxui::dom ftxui::screen)
 add_executable(assh src/assh.cpp)
 target_link_libraries(assh PRIVATE SQLite3::SQLite3 uv util)
@@ -26,3 +26,8 @@ foreach(target IN ITEMS atchim assh)
     target_include_directories(${target} PRIVATE include)
     target_compile_options(${target} PRIVATE -Wall -Wextra)
 endforeach()
+
+add_executable(atchim-search-tests EXCLUDE_FROM_ALL tests/search.cpp src/search.cpp)
+target_include_directories(atchim-search-tests PRIVATE include)
+target_link_libraries(atchim-search-tests PRIVATE SQLite3::SQLite3)
+target_compile_options(atchim-search-tests PRIVATE -Wall -Wextra)

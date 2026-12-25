@@ -1,0 +1,43 @@
+{
+  "rows": 200001,
+  "warmups": 2,
+  "repetitions": 12,
+  "results": {
+    "rare-old-command": {
+      "before": {
+        "median_ms": 46.58,
+        "min_ms": 46.076,
+        "max_ms": 47.847
+      },
+      "after": {
+        "median_ms": 29.522,
+        "min_ms": 29.053,
+        "max_ms": 31.112
+      }
+    },
+    "missing-command": {
+      "before": {
+        "median_ms": 47.255,
+        "min_ms": 45.936,
+        "max_ms": 48.238
+      },
+      "after": {
+        "median_ms": 30.052,
+        "min_ms": 29.309,
+        "max_ms": 31.383
+      }
+    },
+    "host-filter": {
+      "before": {
+        "median_ms": 30.181,
+        "min_ms": 28.641,
+        "max_ms": 30.934
+      },
+      "after": {
+        "median_ms": 30.31,
+        "min_ms": 29.384,
+        "max_ms": 30.841
+      }
+    }
+  }
+}

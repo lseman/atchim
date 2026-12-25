@@ -1,5 +1,7 @@
 #pragma once
+#include <fcntl.h>
 #include <sqlite3.h>
+#include <unistd.h>
 #include <filesystem>
 #include <stdexcept>
 #include <string>
@@ -11,6 +13,13 @@ class SQLiteDatabase {
 public:
     explicit SQLiteDatabase(const std::filesystem::path &path,
                             int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE) {
+        // History can hold secrets: create new databases readable by the owner
+        // only. This is a no-op for existing files (O_EXCL), and any other
+        // failure is reported by SQLite below.
+        if ((flags & SQLITE_OPEN_CREATE) && path != ":memory:") {
+            const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+            if (fd >= 0) close(fd);
+        }
         if (sqlite3_open_v2(path.c_str(), &db_, flags, nullptr) != SQLITE_OK) {
             const std::string error = db_ ? sqlite3_errmsg(db_) : "Cannot open database";
             sqlite3_close(db_);
@@ -62,7 +71,7 @@ inline void createAtchimSchema(SQLiteDatabase &db) {
     // Versioned migration: ordinary writes avoid DDL and its write lock.
     {
         Statement version(db.get(), "PRAGMA user_version;");
-        if (version.step() == SQLITE_ROW && sqlite3_column_int(version.get(), 0) >= 1) return;
+        if (version.step() == SQLITE_ROW && sqlite3_column_int(version.get(), 0) >= 2) return;
     }
     db.execute("BEGIN IMMEDIATE;");
     try {
@@ -70,8 +79,13 @@ inline void createAtchimSchema(SQLiteDatabase &db) {
         if (!tableHasColumn(db, "HISTORY", "CWD")) db.execute("ALTER TABLE HISTORY ADD COLUMN CWD TEXT;");
         if (!tableHasColumn(db, "HISTORY", "EXIT_STATUS")) db.execute("ALTER TABLE HISTORY ADD COLUMN EXIT_STATUS INTEGER;");
         db.execute("CREATE INDEX IF NOT EXISTS IDX_HISTORY_TIME ON HISTORY(TIME); CREATE INDEX IF NOT EXISTS IDX_HISTORY_HOST ON HISTORY(HOST);");
-        db.execute("CREATE INDEX IF NOT EXISTS IDX_HISTORY_COMMAND ON HISTORY(COMMAND COLLATE BINARY);");
-        db.execute("PRAGMA user_version = 1;");
+        // The command prefix also serves suggestions; the remaining columns make
+        // import deduplication a covering lookup, even for repeated commands.
+        db.execute("CREATE INDEX IF NOT EXISTS IDX_HISTORY_COMMAND_CONTEXT ON HISTORY(COMMAND COLLATE BINARY, HOST, TIME);");
+        db.execute("DROP INDEX IF EXISTS IDX_HISTORY_COMMAND;");
+        // Equality on CWD leaves rowids ordered for newest-first picker results.
+        db.execute("CREATE INDEX IF NOT EXISTS IDX_HISTORY_CWD ON HISTORY(CWD);");
+        db.execute("PRAGMA user_version = 2;");
         db.execute("COMMIT;");
     } catch (...) { db.execute("ROLLBACK;"); throw; }
 }

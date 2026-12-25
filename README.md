@@ -125,6 +125,9 @@ Local zsh commands are saved when the next prompt appears, with their starting
 working directory (`CWD`) and exit status (`EXIT_STATUS`). Existing databases
 are migrated automatically on the next write; older entries retain NULL context.
 Commands that exit or replace the shell before the next prompt are not recorded.
+Directory-filtered searches use a dedicated index. Schema upgrades preserve
+existing history and run automatically on the next write; the first write after
+an upgrade may take longer while indexes are built.
 The `history` output keeps its existing four-column format for scripts.
 
 ```zsh
@@ -151,15 +154,39 @@ Run `make test` for build and integration checks (requires Python 3 and zsh).
 
 Ctrl-R opens a borderless picker in the lower part of the terminal. Each row shows
 compact elapsed time (`12s`, `2m`, `3h`, `5d`) on the left and a syntax-colored
-command. The selected row has a subtle background. The picker uses 65% of the
+command. The newest result sits at the bottom and is selected initially;
+Up moves toward older commands and Down returns toward newer ones. The selected
+row has a subtle background. The picker uses 65% of the
 terminal by default, leaving earlier shell output visible. When you select a
 command or cancel, it clears its display before returning to the shell.
 
 Typing searches command text and host across the entire database, showing the
 newest 200 matches. Narrowing the query can find commands of any age; there is no
-5,000-entry search window. Matching uses literal substrings, with SQLite's
+5,000-entry search window. Matching uses literal substrings, with
 case-insensitive matching for ASCII (non-ASCII characters match exactly).
 Queries run in the background and are canceled when replaced.
+
+Fuzzy search is available as an optional mode:
+
+```bash
+atchim pick --search-mode fuzzy gco
+export ATCHIM_SEARCH_MODE=fuzzy  # also applies to Ctrl-R
+```
+
+In fuzzy mode, `gco` can find `git checkout`. Exact commands, prefixes, and
+contiguous matches rank above scattered matches; adjacency and word boundaries
+help rank scattered matches. Frequency and recency break equal-quality ties. With an empty query, results
+are chronological and the most recent command is highlighted at the bottom.
+Matching folds ASCII case and preserves Unicode codepoints; it does not remove
+accents or correct typos. Command text and host are searchable in both modes.
+
+The fuzzy picker shows each command once. It keeps the latest invocation for
+each directory/host pair and shows a matching context in details. It builds an in-memory index in its background
+worker when opened, which adds startup time and memory proportional to distinct
+commands and contexts. Other shells' writes and deletions invalidate the index
+on the next query; Ctrl-R explicitly rebuilds it. Stored history is preserved.
+Set `ATCHIM_SEARCH_MODE=literal`, or pass `--search-mode literal`, to use the
+default substring search. The CLI option overrides the environment setting.
 
 - **Enter** runs the selected command through the zsh widget.
 - **Tab** puts it on the terminal prompt for editing and manual execution.
@@ -184,7 +211,7 @@ Multiline commands, tabs, Unicode, and trailing newlines are recalled exactly.
 The list shows visible newline/tab markers; details show the command with wrapping.
 Stored terminal controls are escaped for display. Older entries show unknown context.
 
-Use `atchim pick [--cwd] [--details] [--] [query]` to open the picker directly.
+Use `atchim pick [--cwd] [--details] [--search-mode literal|fuzzy] [--] [query]` to open the picker directly.
 It writes only the selected command to stdout, without adding a newline, and
 returns 130 on cancellation. Standalone mode returns the selection without executing it.
 Use `atchim show <id>` to inspect an entry outside the picker. Reload the shell
@@ -237,7 +264,8 @@ When piped, `atchim themes` prints the theme list instead.
 Build outputs are `build/atchim` and `build/assh`.
 The local installer configures zsh to use these binaries.
 
-Builds use C++23 and `-O2` by default. Override `CXX` and `CXXFLAGS` as needed.
+Builds use C++23 and CMake's Release profile by default. Override `CXX` and
+`CXXFLAGS` as needed.
 
 The build uses CPM.cmake 0.43.2 (a FetchContent wrapper) to download and build
 FTXUI 7.0.3. Both downloads are pinned with SHA-256 checksums. The first build

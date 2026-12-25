@@ -1,5 +1,6 @@
 #include "atchim/picker.hpp"
 #include "atchim/db.hpp"
+#include "atchim/search.hpp"
 
 #include <ftxui/component/component.hpp>
 #include <ftxui/component/component_options.hpp>
@@ -20,6 +21,7 @@
 #include <functional>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
@@ -165,12 +167,11 @@ struct Height {
     }
 };
 
-struct Entry {
-    std::string command, host, time, cwd, result, epoch;
-};
+using Entry = HistoryEntry;
 struct Request {
     std::string query, cwd, host;
     unsigned long generation = 0;
+    bool refresh = false;
 };
 struct Response {
     std::vector<Entry> rows;
@@ -178,9 +179,30 @@ struct Response {
     unsigned long generation = 0;
 };
 
+unsigned char foldAscii(unsigned char value) noexcept {
+    return value >= 'A' && value <= 'Z' ? value + ('a' - 'A') : value;
+}
+
+// SQLite's built-in lower() folds ASCII only. Match the same bytes without
+// allocating lowercase copies of every command and host, including embedded NULs.
+void containsFolded(sqlite3_context *context, int, sqlite3_value **values) noexcept {
+    if (sqlite3_value_type(values[0]) == SQLITE_NULL) {
+        sqlite3_result_int(context, 0);
+        return;
+    }
+    const auto *value = sqlite3_value_text(values[0]);
+    if (!value) { sqlite3_result_error_nomem(context); return; }
+    const std::string_view text(reinterpret_cast<const char *>(value), sqlite3_value_bytes(values[0]));
+    const auto &needle = *static_cast<const std::string *>(sqlite3_user_data(context));
+    const auto found = std::search(text.begin(), text.end(), needle.begin(), needle.end(),
+        [](unsigned char actual, unsigned char expected) { return foldAscii(actual) == expected; });
+    sqlite3_result_int(context, needle.empty() || found != text.end());
+}
+
 // Separate SQLite connection per worker; canceled queries never replace newer results.
 class Search {
     std::filesystem::path database_;
+    bool fuzzy_;
     std::function<void()> notify_;
     std::mutex mutex_;
     std::condition_variable changed_;
@@ -192,10 +214,19 @@ class Search {
     struct Progress { Search *owner; unsigned long generation; };
     static int cancel(void *data) {
         const auto &p = *static_cast<Progress *>(data);
-        return p.owner->stop_ || p.owner->generation_ != p.generation;
+        return p.owner->stop_ || (p.generation != 0 && p.owner->generation_ != p.generation);
     }
     void run() {
         unsigned long previous = 0;
+        // Callback state outlives the connection; statements finalize before it.
+        std::string needle;
+        Progress progress{this, 0};
+        std::unique_ptr<SQLiteDatabase> connection;
+        std::map<std::string, std::unique_ptr<Statement>> statements;
+        int schemaVersion = -1;
+        int indexedVersion = -1;
+        HistoryIndex index;
+        bool hasHistory = false, cwd = false, exit = false;
         while (true) {
             Request request;
             {
@@ -207,29 +238,91 @@ class Search {
             Response response{{}, {}, request.generation};
             try {
                 if (std::filesystem::exists(database_)) {
-                    SQLiteDatabase db(database_, SQLITE_OPEN_READONLY);
-                    // Do not stall shutdown behind a writer's lock.
-                    sqlite3_busy_timeout(db.get(), 100);
-                    Progress progress{this, request.generation};
-                    sqlite3_progress_handler(db.get(), 1000, cancel, &progress);
-                    if (tableHasColumn(db, "HISTORY", "COMMAND")) {
-                        const bool cwd = tableHasColumn(db, "HISTORY", "CWD");
-                        const bool exit = tableHasColumn(db, "HISTORY", "EXIT_STATUS");
+                    progress.generation = request.generation;
+                    if (!connection) {
+                        connection = std::make_unique<SQLiteDatabase>(database_, SQLITE_OPEN_READONLY);
+                        // Do not stall shutdown behind a writer's lock.
+                        sqlite3_busy_timeout(connection->get(), 100);
+                        sqlite3_progress_handler(connection->get(), 1000, cancel, &progress);
+                        if (sqlite3_create_function_v2(connection->get(), "atchim_contains", 1,
+                            SQLITE_UTF8 | SQLITE_DETERMINISTIC, &needle, containsFolded,
+                            nullptr, nullptr, nullptr) != SQLITE_OK)
+                            throw std::runtime_error(sqlite3_errmsg(connection->get()));
+                        schemaVersion = -1;
+                        indexedVersion = -1;
+                    }
+                    auto &db = *connection;
+                    // Recheck capabilities after a concurrent migration, but keep
+                    // the connection and prepared queries between keystrokes.
+                    Statement version(db.get(), "PRAGMA schema_version;");
+                    const int versionResult = version.step();
+                    if (versionResult != SQLITE_ROW)
+                        throw std::runtime_error(sqlite3_errmsg(db.get()));
+                    const int currentVersion = sqlite3_column_int(version.get(), 0);
+                    // End this read before executing the history query so refresh
+                    // can observe writes from other shells.
+                    sqlite3_reset(version.get());
+                    if (currentVersion != schemaVersion) {
+                        statements.clear();
+                        indexedVersion = -1;
+                        hasHistory = tableHasColumn(db, "HISTORY", "COMMAND");
+                        cwd = tableHasColumn(db, "HISTORY", "CWD");
+                        exit = tableHasColumn(db, "HISTORY", "EXIT_STATUS");
+                        if (cancel(&progress)) throw std::runtime_error("Search canceled");
+                        schemaVersion = currentVersion;
+                    }
+                    if (hasHistory && fuzzy_) {
+                        Statement dataVersion(db.get(), "PRAGMA data_version;");
+                        if (dataVersion.step() != SQLITE_ROW)
+                            throw std::runtime_error(sqlite3_errmsg(db.get()));
+                        const int currentDataVersion = sqlite3_column_int(dataVersion.get(), 0);
+                        sqlite3_reset(dataVersion.get());
+                        if (request.refresh || indexedVersion != currentDataVersion) {
+                            // Let a load finish across typing generations rather than
+                            // restarting it at every key. Shutdown still cancels it.
+                            progress.generation = 0;
+                            index.load(db, cwd, exit);
+                            indexedVersion = currentDataVersion;
+                            progress.generation = request.generation;
+                        }
+                        response.rows = index.search(request.query, request.cwd, request.host,
+                            [&] { return cancel(&progress) != 0; });
+                    } else if (hasHistory) {
                         const std::string directory = cwd ? "CWD" : "NULL";
                         const std::string result = exit ? "EXIT_STATUS" : "NULL";
-                        Statement rows(db.get(), "SELECT COMMAND, HOST, TIME, " + directory + ", " + result +
-                            ", strftime('%s', TIME) FROM HISTORY WHERE (?1='' OR instr(lower(COMMAND),lower(?1))>0 OR instr(lower(HOST),lower(?1))>0)"
-                            " AND (?2='' OR " + directory + "=?2) AND (?3='' OR HOST=?3) ORDER BY ID DESC LIMIT 200;");
-                        rows.bindText(1, request.query); rows.bindText(2, request.cwd); rows.bindText(3, request.host);
+                        std::string sql = "SELECT COMMAND, HOST, TIME, " + directory + ", " + result +
+                            ", strftime('%s', TIME) FROM HISTORY WHERE 1";
+                        needle = request.query;
+                        if (!needle.empty()) {
+                            std::transform(needle.begin(), needle.end(), needle.begin(), foldAscii);
+                            sql += " AND (atchim_contains(COMMAND) OR atchim_contains(HOST))";
+                        }
+                        // Omit inactive filters so SQLite can use the host index.
+                        if (!request.cwd.empty()) sql += " AND " + directory + "=?2";
+                        if (!request.host.empty()) sql += " AND HOST=?3";
+                        sql += " ORDER BY ID DESC LIMIT 200;";
+                        auto &prepared = statements[sql];
+                        if (!prepared) prepared = std::make_unique<Statement>(db.get(), sql);
+                        auto &rows = *prepared;
+                        if (!request.cwd.empty()) rows.bindText(2, request.cwd);
+                        if (!request.host.empty()) rows.bindText(3, request.host);
                         int rc;
                         while ((rc = rows.step()) == SQLITE_ROW) {
                             response.rows.push_back({rows.columnText(0), rows.columnText(1), rows.columnText(2), rows.columnText(3), rows.columnText(4), rows.columnText(5)});
                         }
                         if (rc != SQLITE_DONE && rc != SQLITE_INTERRUPT)
                             throw std::runtime_error(sqlite3_errmsg(db.get()));
+                        // reset reports the previous step's error, including
+                        // cancellation; it still resets the statement for reuse.
+                        sqlite3_reset(rows.get());
+                        sqlite3_clear_bindings(rows.get());
                     }
                 }
-            } catch (const std::exception &e) { response.error = e.what(); }
+            } catch (const std::exception &e) {
+                response.error = e.what();
+                statements.clear();
+                connection.reset();
+            }
             {
                 std::lock_guard lock(mutex_);
                 if (generation_ == request.generation && !stop_) response_ = std::move(response);
@@ -238,17 +331,17 @@ class Search {
         }
     }
 public:
-    Search(const std::filesystem::path &database, std::function<void()> notify)
-        : database_(database), notify_(std::move(notify)), worker_([this] { run(); }) {}
+    Search(const std::filesystem::path &database, bool fuzzy, std::function<void()> notify)
+        : database_(database), fuzzy_(fuzzy), notify_(std::move(notify)), worker_([this] { run(); }) {}
     ~Search() {
         { std::lock_guard lock(mutex_); stop_ = true; }
         changed_.notify_all();
         worker_.join();
     }
-    unsigned long submit(std::string query, std::string cwd, std::string host) {
+    unsigned long submit(std::string query, std::string cwd, std::string host, bool refresh) {
         std::lock_guard lock(mutex_);
         const auto next = ++generation_;
-        request_ = {std::move(query), std::move(cwd), std::move(host), next};
+        request_ = {std::move(query), std::move(cwd), std::move(host), next, refresh};
         response_.reset();
         changed_.notify_one();
         return next;
@@ -301,24 +394,26 @@ Element details(const Entry &entry, const Palette &theme) {
 
 std::optional<PickedCommand> pickHistory(const std::filesystem::path &database,
     const std::filesystem::path &themeFile, const std::string &initial,
-    bool directoryOnly, bool showDetails) {
+    bool directoryOnly, bool showDetails, bool fuzzy) {
     const Height height;
     TerminalIO io;
     auto screen = ScreenInteractive::TerminalOutput();
     screen.TrackMouse(false);
     screen.ForceHandleCtrlC(false);
     const Palette theme(themeFile);
-    Search search(database, [&] { screen.PostEvent(Event::Custom); });
+    Search search(database, fuzzy, [&] { screen.PostEvent(Event::Custom); });
     std::string query = initial, host;
     const std::string directory = std::filesystem::current_path().string();
     Response response;
-    size_t selected = 0;
+    size_t selected = 0, firstVisible = 0;
     bool loading = true;
     std::optional<PickedCommand> selection;
     unsigned long generation = 0;
-    auto submit = [&] {
-        generation = search.submit(query, directoryOnly ? directory : "", host);
-        response.rows.clear(); selected = 0; loading = true;
+    auto submit = [&](bool refresh = false) {
+        generation = search.submit(query, directoryOnly ? directory : "", host, refresh);
+        // Keep the completed frame while the next query runs. Acceptance stays
+        // disabled until results for the current generation arrive.
+        loading = true;
     };
     InputOption inputOption;
     inputOption.multiline = false;
@@ -335,8 +430,17 @@ std::optional<PickedCommand> pickHistory(const std::filesystem::path &database,
             response = std::move(*next); loading = false; selected = 0;
         }
         const auto dimensions = Terminal::Size();
+        // Seven fixed rows surround the list. In narrow terminals the details
+        // panel also consumes list space. Only build nodes for visible commands.
+        const int detailRows = showDetails && !response.rows.empty() && dimensions.dimx < 100
+            ? std::max(3, height.rows() / 3) + 1 : 0;
+        const size_t visibleCount = static_cast<size_t>(std::max(1, height.rows() - 7 - detailRows));
+        firstVisible = std::min(firstVisible, response.rows.size() > visibleCount
+            ? response.rows.size() - visibleCount : 0);
+        if (selected < firstVisible) firstVisible = selected;
+        if (selected >= firstVisible + visibleCount) firstVisible = selected - visibleCount + 1;
         Elements rows;
-        for (size_t i = 0; i < response.rows.size(); ++i) {
+        for (size_t i = firstVisible; i < std::min(response.rows.size(), firstVisible + visibleCount); ++i) {
             const auto &entry = response.rows[i];
             auto age = theme.paint(text(relativeAge(entry.epoch)) | align_right |
                 size(WIDTH, EQUAL, 6), "MUTED") | dim;
@@ -348,8 +452,13 @@ std::optional<PickedCommand> pickHistory(const std::filesystem::path &database,
             }
             rows.push_back(std::move(row));
         }
-        if (rows.empty()) rows.push_back(theme.paint(text(loading ? "  Searching…" : "  No matching commands"), "MUTED"));
-        auto list = vbox(std::move(rows)) | yframe | flex;
+        // Results stay newest/best first internally; draw the visible window
+        // in reverse so its newest entry sits at the bottom, nearest the prompt.
+        std::reverse(rows.begin(), rows.end());
+        if (rows.empty()) rows.push_back(theme.paint(text(response.generation == 0 ? "" : "  No matching commands"), "MUTED"));
+        // The visible window is already bounded above. yframe expands a full
+        // window by one row, letting the filler push its selection off-screen.
+        auto list = vbox({filler(), vbox(std::move(rows))}) | flex;
         Element body = list;
         if (showDetails && !response.rows.empty()) {
             if (dimensions.dimx >= 100) body = hbox({list, theme.paint(separator(), "MUTED") | dim, details(response.rows[selected], theme) |
@@ -357,8 +466,9 @@ std::optional<PickedCommand> pickHistory(const std::filesystem::path &database,
             else body = vbox({list, text(""), details(response.rows[selected], theme) |
                 size(HEIGHT, EQUAL, std::max(3, height.rows() / 3))});
         }
-        std::string footer = loading ? "Searching all history…" : response.error.empty()
-            ? std::to_string(response.rows.size()) + (response.rows.size() == 200 ? " newest matches · refine to find older entries" : " matches")
+        std::string footer = response.generation == 0 ? "" : response.error.empty()
+            ? std::to_string(response.rows.size()) + (response.rows.size() == 200 ? (fuzzy ? " ranked matches · refine to find other commands" :
+                " newest matches · refine to find older entries") : " matches")
             : "Search error: " + response.error;
         const std::string scope = display(directoryOnly ? directory : "all directories") +
             (host.empty() ? " · all hosts" : " · " + display(host));
@@ -367,7 +477,7 @@ std::optional<PickedCommand> pickHistory(const std::filesystem::path &database,
             : " ↑↓ select · enter run · tab edit · ^D directory · ^T host · ^/ details · esc close";
         return vbox({
             hbox({theme.paint(text(" atchim"), "COMMAND") | bold,
-                theme.paint(text("  history"), "MUTED"), filler(),
+                theme.paint(text(fuzzy ? "  fuzzy history" : "  history"), "MUTED"), filler(),
                 theme.paint(text(scope + " "), "MUTED") | dim}),
             text(""),
             hbox({theme.paint(text("  ❯ "), "STRING"), input->Render() | flex}),
@@ -396,16 +506,16 @@ std::optional<PickedCommand> pickHistory(const std::filesystem::path &database,
         if (event == Event::Special({31})) { showDetails = !showDetails; return true; }
         if (event == Event::ArrowUp || event == Event::PageUp || event == Event::CtrlP) {
             const size_t step = event == Event::PageUp ? 10 : 1;
-            selected = selected > step ? selected - step : 0; return true;
-        }
-        if (event == Event::ArrowDown || event == Event::PageDown || event == Event::CtrlN) {
-            const size_t step = event == Event::PageDown ? 10 : 1;
             if (!response.rows.empty()) selected = std::min(selected + step, response.rows.size() - 1);
             return true;
         }
+        if (event == Event::ArrowDown || event == Event::PageDown || event == Event::CtrlN) {
+            const size_t step = event == Event::PageDown ? 10 : 1;
+            selected = selected > step ? selected - step : 0; return true;
+        }
         if (event == Event::CtrlU) { query.clear(); submit(); return true; }
         // Ctrl-R now refreshes the database, including commands from other shells.
-        if (event == Event::CtrlR) { submit(); return true; }
+        if (event == Event::CtrlR) { submit(true); return true; }
         return false;
     });
     runTransientPicker(screen, component);

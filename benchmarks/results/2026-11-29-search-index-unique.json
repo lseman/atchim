@@ -1,0 +1,104 @@
+{
+  "rows": 200001,
+  "unique_commands": 200001,
+  "compiler": "c++ (GCC) 16.2.1 20261122",
+  "flags": [
+    "-std=c++23",
+    "-O3",
+    "-DNDEBUG"
+  ],
+  "query_warmups": 3,
+  "query_repetitions": 30,
+  "runs": [
+    {
+      "load_ms": 233.819,
+      "peak_rss_kib": 161676,
+      "queries": {
+        "uniqueraretarget": {
+          "sql": {
+            "median_ms": 9.31695,
+            "min_ms": 9.18031,
+            "max_ms": 9.50706
+          },
+          "index": {
+            "median_ms": 2.40125,
+            "min_ms": 2.21269,
+            "max_ms": 2.64889
+          }
+        },
+        "missingQQtarget": {
+          "sql": {
+            "median_ms": 9.283,
+            "min_ms": 9.16303,
+            "max_ms": 9.61314
+          },
+          "index": {
+            "median_ms": 2.37745,
+            "min_ms": 2.22162,
+            "max_ms": 2.57203
+          }
+        }
+      }
+    },
+    {
+      "load_ms": 231.129,
+      "peak_rss_kib": 160760,
+      "queries": {
+        "uniqueraretarget": {
+          "sql": {
+            "median_ms": 9.39538,
+            "min_ms": 9.23509,
+            "max_ms": 9.54414
+          },
+          "index": {
+            "median_ms": 2.3612,
+            "min_ms": 2.22989,
+            "max_ms": 2.54099
+          }
+        },
+        "missingQQtarget": {
+          "sql": {
+            "median_ms": 9.35365,
+            "min_ms": 9.18322,
+            "max_ms": 9.50665
+          },
+          "index": {
+            "median_ms": 2.384,
+            "min_ms": 2.24293,
+            "max_ms": 2.57782
+          }
+        }
+      }
+    },
+    {
+      "load_ms": 231.013,
+      "peak_rss_kib": 161148,
+      "queries": {
+        "uniqueraretarget": {
+          "sql": {
+            "median_ms": 9.28131,
+            "min_ms": 9.13008,
+            "max_ms": 9.50896
+          },
+          "index": {
+            "median_ms": 2.36607,
+            "min_ms": 2.17191,
+            "max_ms": 2.60699
+          }
+        },
+        "missingQQtarget": {
+          "sql": {
+            "median_ms": 9.19523,
+            "min_ms": 9.07738,
+            "max_ms": 9.34938
+          },
+          "index": {
+            "median_ms": 2.32648,
+            "min_ms": 2.22562,
+            "max_ms": 2.53286
+          }
+        }
+      }
+    }
+  ]
+}

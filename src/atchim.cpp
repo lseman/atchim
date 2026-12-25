@@ -89,7 +89,7 @@ void printUsage() {
               << "  atchim log [--host HOST] [--cwd DIR] [--exit-status CODE] <command>\n"
               << "  atchim history [--epoch] [-n LIMIT] [query]\n"
               << "  atchim search [-n LIMIT] <query>\n"
-              << "  atchim pick [--cwd] [--details] [--] [query]\n"
+              << "  atchim pick [--cwd] [--details] [--search-mode literal|fuzzy] [--] [query]\n"
               << "  atchim show <id>\n"
               << "  atchim suggest <prefix>\n"
               << "  atchim delete <id>\n"
@@ -279,10 +279,6 @@ int printSuggestion(int argc, char *argv[], int start) {
     }
 
     atchim::SQLiteDatabase db(defaultDatabasePath());
-    atchim::Statement exactPrefix(
-        db.get(), "SELECT COMMAND FROM HISTORY "
-                  "WHERE COMMAND GLOB ?1 AND COMMAND <> ?2 "
-                  "ORDER BY ID DESC LIMIT 1;");
     // Escape glob metacharacters so the prefix stays literal.
     std::string pattern;
     pattern.reserve(prefix.size() + 1);
@@ -293,17 +289,25 @@ int printSuggestion(int argc, char *argv[], int start) {
         else pattern += c;
     }
     pattern += '*';
-    exactPrefix.bindText(1, pattern);
-    exactPrefix.bindText(2, prefix);
-
-    int rc = exactPrefix.step();
-    if (rc == SQLITE_ROW) {
-        std::cout << exactPrefix.columnText(0) << '\n';
-        return EXIT_SUCCESS;
-    }
-    if (rc != SQLITE_DONE) {
-        throw std::runtime_error(sqlite3_errmsg(db.get()));
-    }
+    const auto find = [&](std::string_view sql) -> std::optional<std::string> {
+        atchim::Statement match(db.get(), sql);
+        match.bindText(1, pattern);
+        match.bindText(2, prefix);
+        const int rc = match.step();
+        if (rc == SQLITE_ROW) return match.columnText(0);
+        if (rc != SQLITE_DONE) throw std::runtime_error(sqlite3_errmsg(db.get()));
+        return std::nullopt;
+    };
+    // A bounded rowid scan finds common, recently used prefixes without sorting
+    // their entire index range. NOT INDEXED prevents SQLite from choosing the
+    // command index for this probe; rowid lookup still applies. Rare/older
+    // prefixes fall back to the command index.
+    auto suggestion = find("SELECT COMMAND FROM HISTORY NOT INDEXED "
+        "WHERE ID > (SELECT coalesce(max(ID),0) FROM HISTORY)-256 "
+        "AND COMMAND GLOB ?1 AND COMMAND <> ?2 ORDER BY ID DESC LIMIT 1;");
+    if (!suggestion) suggestion = find("SELECT COMMAND FROM HISTORY "
+        "WHERE COMMAND GLOB ?1 AND COMMAND <> ?2 ORDER BY ID DESC LIMIT 1;");
+    if (suggestion) std::cout << *suggestion << '\n';
 
     return EXIT_SUCCESS;
 }
@@ -339,6 +343,11 @@ int importAtuin(int argc, char *argv[]) {
                                  sourcePath.string());
     }
 
+    // Check before opening the destination, which migrates its schema.
+    if (std::filesystem::exists(defaultDatabasePath()) &&
+        std::filesystem::equivalent(sourcePath, defaultDatabasePath()))
+        throw std::invalid_argument("Source and destination databases must differ");
+
     atchim::SQLiteDatabase source(sourcePath, SQLITE_OPEN_READONLY);
     atchim::SQLiteDatabase dest(defaultDatabasePath(),
                                 SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
@@ -346,8 +355,6 @@ int importAtuin(int argc, char *argv[]) {
 
     const bool hasDeletedAt =
         atchim::tableHasColumn(source, "history", "deleted_at");
-    if (std::filesystem::equivalent(sourcePath, defaultDatabasePath()))
-        throw std::invalid_argument("Source and destination databases must differ");
     const bool hasCwd = atchim::tableHasColumn(source, "history", "cwd");
     const bool hasExit = atchim::tableHasColumn(source, "history", "exit");
     const std::string selectSql =
@@ -609,6 +616,9 @@ std::filesystem::path selectedTheme() {
 int pickHistory(int argc, char *argv[]) {
     bool directory = false, shell = false;
     bool details = getEnvOrDefault("ATCHIM_PREVIEW", "0") != "0";
+    const std::string mode = getEnvOrDefault("ATCHIM_SEARCH_MODE", "literal");
+    bool fuzzy = mode == "fuzzy";
+    if (mode != "literal" && mode != "fuzzy") throw std::invalid_argument("ATCHIM_SEARCH_MODE must be literal or fuzzy");
     int index = 2;
     for (; index < argc; ++index) {
         const std::string_view option(argv[index]);
@@ -616,10 +626,16 @@ int pickHistory(int argc, char *argv[]) {
         if (option == "--cwd") directory = true;
         else if (option == "--shell") shell = true;
         else if (option == "--details") details = true;
+        else if (option == "--search-mode") {
+            if (++index == argc) throw std::invalid_argument("--search-mode requires literal or fuzzy");
+            const std::string_view value(argv[index]);
+            if (value != "literal" && value != "fuzzy") throw std::invalid_argument("--search-mode requires literal or fuzzy");
+            fuzzy = value == "fuzzy";
+        }
         else if (option.starts_with("-")) throw std::invalid_argument("Unknown picker option: " + std::string(option));
         else break;
     }
-    auto selection = atchim::pickHistory(defaultDatabasePath(), selectedTheme(), joinArgs(argc, argv, index), directory, details);
+    auto selection = atchim::pickHistory(defaultDatabasePath(), selectedTheme(), joinArgs(argc, argv, index), directory, details, fuzzy);
     if (!selection) return 130;
     if (shell) std::cout << (selection->execute ? "execute:" : "insert:");
     std::cout << selection->command;
@@ -673,7 +689,10 @@ int main(int argc, char *argv[]) try {
             std::cerr << "Usage: atchim delete <id>\n";
             return EXIT_FAILURE;
         }
-        const int id = std::stoi(argv[2]);
+        size_t consumed = 0;
+        const std::string value(argv[2]);
+        const int id = std::stoi(value, &consumed);
+        if (consumed != value.size() || id <= 0) throw std::invalid_argument("Invalid history ID");
         atchim::SQLiteDatabase db(defaultDatabasePath(),
                                   SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
         atchim::createAtchimSchema(db);

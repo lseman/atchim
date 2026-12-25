@@ -89,6 +89,32 @@ with tempfile.TemporaryDirectory() as tmp:
         assert result.stdout.rstrip('\n') == expected, (prefix, result.stdout)
     print('Indexed suggestion checks passed: newest match, literal glob characters, Unicode, missing prefix.')
 
+# Upgrade the previous schema without dropping history or collapsing duplicates.
+with tempfile.TemporaryDirectory() as tmp:
+    database = str(Path(tmp) / 'history.db')
+    with sqlite3.connect(database) as db:
+        db.executescript('''
+            CREATE TABLE HISTORY(ID INTEGER PRIMARY KEY, COMMAND TEXT, HOST TEXT,
+                                 TIME TEXT, CWD TEXT, EXIT_STATUS INTEGER);
+            CREATE INDEX IDX_HISTORY_COMMAND ON HISTORY(COMMAND COLLATE BINARY);
+            PRAGMA user_version=1;
+            INSERT INTO HISTORY VALUES(1, 'git status', 'local', '2026-01-01', '/project', 0);
+            INSERT INTO HISTORY SELECT 2, COMMAND, HOST, TIME, CWD, EXIT_STATUS FROM HISTORY;
+        ''')
+    subprocess.run([binary, 'log', '--', 'upgrade'], check=True,
+                   env=dict(os.environ, ATCHIM_DB=database, ATCHIM_RECORD='1',
+                            ATCHIM_IGNORE='', ATCHIM_IGNORE_SPACE='0'))
+    with sqlite3.connect(database) as db:
+        assert db.execute('PRAGMA user_version').fetchone()[0] == 2
+        assert db.execute("SELECT COUNT(*) FROM HISTORY WHERE COMMAND='git status'").fetchone()[0] == 2
+        plans = [db.execute(sql).fetchall() for sql in (
+            "EXPLAIN QUERY PLAN SELECT 1 FROM HISTORY WHERE COMMAND='git status' AND HOST='local' AND TIME='2026-01-01'",
+            "EXPLAIN QUERY PLAN SELECT COMMAND FROM HISTORY WHERE CWD='/project' ORDER BY ID DESC LIMIT 200",
+        )]
+        assert 'COVERING INDEX IDX_HISTORY_COMMAND_CONTEXT' in str(plans[0]), plans
+        assert 'IDX_HISTORY_CWD' in str(plans[1]) and 'TEMP B-TREE' not in str(plans[1]), plans
+    print('Schema upgrade checks passed: history preserved, covering import lookup, indexed directory ordering.')
+
 # Fake ssh consumes one line, allowing the real PTY wrapper to run without a network.
 import pty
 with tempfile.TemporaryDirectory() as tmp:
@@ -168,3 +194,26 @@ with tempfile.TemporaryDirectory() as tmp:
     assert 'ATCHIM_BIN=' in installed
     assert 'ATCHIM_DAEMON' not in installed and 'ATCHIM_SERVER_BIN' not in installed
     print('Direct logging checks passed: obsolete settings ignored, no socket traffic, exact commands, concurrent writers, installer upgrade.')
+
+# Compare prefix suggestions with a simple oracle across recent, older, and
+# sparse rowids. Wildcards remain literal and exact-prefix entries are skipped.
+with tempfile.TemporaryDirectory() as tmp:
+    database = str(Path(tmp) / 'suggest.db')
+    env = dict(os.environ, ATCHIM_DB=database, ATCHIM_RECORD='1', ATCHIM_IGNORE='')
+    subprocess.run([binary, 'log', '--', 'seed'], env=env, check=True)
+    commands = [f'common old {i}' for i in range(400)]
+    commands += ['literal* star', 'literal? question', 'literal[ bracket', 'héllo world']
+    commands += [f'recent command {i}' for i in range(400)]
+    commands += ['exact prefix']
+    with sqlite3.connect(database) as db:
+        db.execute('DELETE FROM HISTORY')
+        db.executemany('INSERT INTO HISTORY(COMMAND) VALUES(?)', [(command,) for command in commands])
+        db.execute("INSERT INTO HISTORY(ID,COMMAND) VALUES(3000000000,'sparse latest')")
+        commands += ['sparse latest']
+    for prefix in ['common', 'common old 39', 'recent', 'recent command 39', 'sparse',
+                   'literal*', 'literal?', 'literal[', 'héllo', 'exact prefix', 'missing']:
+        expected = next((command for command in reversed(commands)
+                         if command.startswith(prefix) and command != prefix), '')
+        result = subprocess.run([binary, 'suggest', prefix], env=env, check=True, capture_output=True, text=True)
+        assert result.stdout == (expected + '\n' if expected else ''), (prefix, result.stdout, expected)
+    print('Suggestion fast-path checks passed: recent/older prefixes, sparse 64-bit rowids, literal wildcards, exact exclusion.')

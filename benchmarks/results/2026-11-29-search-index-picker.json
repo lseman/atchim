@@ -1,0 +1,105 @@
+{
+  "rows": 200001,
+  "warmups": 2,
+  "repetitions": 8,
+  "command_words": 0,
+  "candidate_search_mode": "fuzzy",
+  "results": {
+    "startup": {
+      "before": {
+        "median_ms": 510.863,
+        "min_ms": 509.708,
+        "max_ms": 512.301,
+        "process_cpu_median_ms": 4.099,
+        "peak_rss_median_kib": 7194.0
+      },
+      "after": {
+        "median_ms": 508.083,
+        "min_ms": 507.048,
+        "max_ms": 509.493,
+        "process_cpu_median_ms": 290.388,
+        "peak_rss_median_kib": 166594.0
+      }
+    },
+    "navigation": {
+      "before": {
+        "median_ms": 13.473,
+        "min_ms": 12.946,
+        "max_ms": 14.416,
+        "process_cpu_median_ms": 4.364,
+        "peak_rss_median_kib": 7266.0
+      },
+      "after": {
+        "median_ms": 13.558,
+        "min_ms": 12.914,
+        "max_ms": 13.802,
+        "process_cpu_median_ms": 290.455,
+        "peak_rss_median_kib": 166382.0
+      }
+    },
+    "common-command": {
+      "before": {
+        "median_ms": 30.651,
+        "min_ms": 29.031,
+        "max_ms": 31.419,
+        "process_cpu_median_ms": 4.719,
+        "peak_rss_median_kib": 7344.0
+      },
+      "after": {
+        "median_ms": 30.757,
+        "min_ms": 29.782,
+        "max_ms": 31.484,
+        "process_cpu_median_ms": 293.904,
+        "peak_rss_median_kib": 166398.0
+      }
+    },
+    "rare-old-command": {
+      "before": {
+        "median_ms": 30.469,
+        "min_ms": 29.675,
+        "max_ms": 31.281,
+        "process_cpu_median_ms": 13.949,
+        "peak_rss_median_kib": 9166.0
+      },
+      "after": {
+        "median_ms": 30.577,
+        "min_ms": 29.982,
+        "max_ms": 31.234,
+        "process_cpu_median_ms": 296.104,
+        "peak_rss_median_kib": 166218.0
+      }
+    },
+    "missing-command": {
+      "before": {
+        "median_ms": 30.466,
+        "min_ms": 29.732,
+        "max_ms": 31.291,
+        "process_cpu_median_ms": 14.027,
+        "peak_rss_median_kib": 9214.0
+      },
+      "after": {
+        "median_ms": 30.136,
+        "min_ms": 29.537,
+        "max_ms": 30.956,
+        "process_cpu_median_ms": 300.586,
+        "peak_rss_median_kib": 166116.0
+      }
+    },
+    "host-filter": {
+      "before": {
+        "median_ms": 30.428,
+        "min_ms": 29.786,
+        "max_ms": 30.98,
+        "process_cpu_median_ms": 4.428,
+        "peak_rss_median_kib": 7262.0
+      },
+      "after": {
+        "median_ms": 30.394,
+        "min_ms": 29.237,
+        "max_ms": 31.0,
+        "process_cpu_median_ms": 294.787,
+        "peak_rss_median_kib": 166366.0
+      }
+    }
+  }
+}

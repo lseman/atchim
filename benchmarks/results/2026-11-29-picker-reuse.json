@@ -1,0 +1,68 @@
+{
+  "rows": 200001,
+  "warmups": 2,
+  "repetitions": 12,
+  "results": {
+    "startup": {
+      "before": {
+        "median_ms": 505.795,
+        "min_ms": 504.024,
+        "max_ms": 513.09
+      },
+      "after": {
+        "median_ms": 505.721,
+        "min_ms": 502.871,
+        "max_ms": 507.943
+      }
+    },
+    "navigation": {
+      "before": {
+        "median_ms": 13.515,
+        "min_ms": 12.14,
+        "max_ms": 14.268
+      },
+      "after": {
+        "median_ms": 13.566,
+        "min_ms": 13.016,
+        "max_ms": 14.053
+      }
+    },
+    "rare-old-command": {
+      "before": {
+        "median_ms": 29.939,
+        "min_ms": 28.868,
+        "max_ms": 31.127
+      },
+      "after": {
+        "median_ms": 30.662,
+        "min_ms": 30.012,
+        "max_ms": 31.324
+      }
+    },
+    "missing-command": {
+      "before": {
+        "median_ms": 29.855,
+        "min_ms": 28.774,
+        "max_ms": 31.18
+      },
+      "after": {
+        "median_ms": 30.484,
+        "min_ms": 29.47,
+        "max_ms": 31.075
+      }
+    },
+    "host-filter": {
+      "before": {
+        "median_ms": 29.832,
+        "min_ms": 28.939,
+        "max_ms": 31.152
+      },
+      "after": {
+        "median_ms": 30.626,
+        "min_ms": 29.464,
+        "max_ms": 31.548
+      }
+    }
+  },
+  "command_words": 0
+}
